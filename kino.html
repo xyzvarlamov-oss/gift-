@@ -9,15 +9,15 @@
 <style>
 body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#111;color:#fff;font:16px sans-serif}
 .video{aspect-ratio:16/9;width:100%;flex:none}
-#player{width:100%;height:100%}
+#player{width:100%;height:100%;border:0}
 .row{display:flex;gap:6px;padding:6px}
 input{flex:1;min-width:0;font-size:16px;padding:10px;border:0;border-radius:8px}
 button{font-size:15px;padding:10px;border:0;border-radius:8px;background:#e5484d;color:#fff}
 #chat{flex:1;overflow-y:auto;padding:6px 10px}
 #chat div{margin-bottom:6px;word-break:break-word}
 </style></head><body>
-<div class="video"><div id="player"></div></div>
-<div class="row"><input id="link" placeholder="Ссылка на YouTube"><button id="load">Включить</button><button id="sync">Догнать</button></div>
+<div class="video"><iframe id="player" allow="autoplay; fullscreen; encrypted-media" allowfullscreen></iframe></div>
+<div class="row"><input id="link" placeholder="Ссылка на Rutube"><button id="load">Включить</button><button id="sync">Догнать</button></div>
 <div id="chat"></div>
 <div class="row"><input id="msg" placeholder="Сообщение"><button id="send">➤</button></div>
 <script>
@@ -30,68 +30,74 @@ const db = firebase.database();
 const room = db.ref('room');
 const $ = id => document.getElementById(id);
 
-let offset = 0, player, ready = false, remote = null, videoId = null;
-let quietUntil = 0, lastTime = 0, lastCheck = Date.now();
+let offset = 0, ready = false, started = false, remote = null, videoId = null;
+let cur = 0, curAt = Date.now(), playing = false, quietUntil = 0;
 db.ref('.info/serverTimeOffset').on('value', s => offset = s.val() || 0);
 const now = () => Date.now() + offset;
 const expected = () => remote.playing ? remote.time + Math.max(0, now() - remote.at) / 1000 : remote.time;
 
-window.onYouTubeIframeAPIReady = () => {
-  player = new YT.Player('player', {
-    width: '100%', height: '100%',
-    host: 'https://www.youtube-nocookie.com',
-    playerVars: { playsinline: 1, rel: 0, origin: location.origin },
-    events: {
-      onReady: () => { ready = true; listen(); },
-      onStateChange: e => { if (e.data === 1 || e.data === 2) publish(e.data === 1); },
-      onError: e => alert('Плеер YouTube выдал ошибку ' + e.data)
-    }
-  });
-};
+const cmd = (type, data = {}) => $('player').contentWindow.postMessage(JSON.stringify({ type, data }), '*');
+const save = (id, isPlaying, time) => room.child('state').set({ id, playing: isPlaying, time, at: firebase.database.ServerValue.TIMESTAMP });
 
 // отправляем своё действие, только если оно отличается от общего состояния
-function publish(playing) {
-  if (!videoId || Date.now() < quietUntil) return;
-  const time = player.getCurrentTime();
-  if (remote && remote.id === videoId && remote.playing === playing && Math.abs(expected() - time) < 2) return;
-  room.child('state').set({ id: videoId, playing, time, at: firebase.database.ServerValue.TIMESTAMP });
+function publish(isPlaying, time) {
+  if (!videoId || !remote || Date.now() < quietUntil) return;
+  if (remote.id === videoId && remote.playing === isPlaying && Math.abs(expected() - time) < 2.5) return;
+  save(videoId, isPlaying, time);
+}
+
+function load(id) {
+  videoId = id; ready = false; started = false; playing = false;
+  cur = 0; curAt = Date.now();
+  $('player').src = 'https://rutube.ru/play/embed/' + id;
 }
 
 // повторяем действие второго человека
 function apply(force) {
-  if (!ready || !remote) return;
-  quietUntil = Date.now() + 1500;
+  if (!remote) return;
+  if (remote.id !== videoId) return load(remote.id);
+  if (!ready || (!started && !remote.playing && !force)) return;
+  quietUntil = Date.now() + 2000;
   const t = expected();
-  lastTime = t; lastCheck = Date.now();
-  if (remote.id !== videoId) {
-    videoId = remote.id;
-    player.cueVideoById(videoId, t);
-    if (remote.playing) player.playVideo();
-    return;
+  if (force || Math.abs(cur - t) > 2) { cmd('player:setCurrentTime', { time: t }); cur = t; curAt = Date.now(); }
+  cmd(remote.playing ? 'player:play' : 'player:pause');
+}
+
+window.addEventListener('message', e => {
+  if (e.source !== $('player').contentWindow) return;
+  let m;
+  try { m = JSON.parse(e.data); } catch { return; }
+  if (m.type === 'player:ready') { ready = true; if (remote && remote.playing) apply(false); }
+  if (m.type === 'player:currentTime') {
+    const t = Number(m.data.time);
+    const passed = playing ? (Date.now() - curAt) / 1000 : 0;
+    const jumped = started && Math.abs(t - cur - passed) > 3;
+    cur = t; curAt = Date.now();
+    if (jumped) publish(playing, t);
   }
-  const fresh = [-1, 5].includes(player.getPlayerState());
-  if (fresh && !remote.playing && !force) { player.cueVideoById(videoId, t); return; }
-  if (force || Math.abs(player.getCurrentTime() - t) > 1.5) player.seekTo(t, true);
-  if (remote.playing) player.playVideo(); else player.pauseVideo();
-}
+  if (m.type === 'player:changeState' && (m.data.state === 'playing' || m.data.state.startsWith('pause'))) {
+    playing = m.data.state === 'playing';
+    // при первом запуске сначала догоняем общее время
+    if (playing && !started) {
+      started = true;
+      if (remote && expected() > 3) {
+        const t = expected();
+        quietUntil = Date.now() + 2000;
+        cmd('player:setCurrentTime', { time: t }); cur = t; curAt = Date.now();
+        if (!remote.playing) save(videoId, true, t);
+        return;
+      }
+    }
+    if (started) publish(playing, cur);
+  }
+});
 
-function listen() {
-  room.child('state').on('value', s => { remote = s.val(); apply(false); });
-}
-
-// ловим перемотку
-setInterval(() => {
-  if (!ready || !videoId) return;
-  const t = player.getCurrentTime(), s = player.getPlayerState();
-  const passed = s === 1 ? (Date.now() - lastCheck) / 1000 : 0;
-  if ((s === 1 || s === 2) && Math.abs(t - lastTime - passed) > 2.5) publish(s === 1);
-  lastTime = t; lastCheck = Date.now();
-}, 1000);
+room.child('state').on('value', s => { remote = s.val(); if (remote && remote.id.length === 32) apply(false); });
 
 $('load').onclick = () => {
-  const m = $('link').value.match(/(?:v=|youtu\.be\/|shorts\/|live\/|embed\/)([\w-]{11})/);
-  if (!m) return alert('Вставь ссылку на видео YouTube');
-  room.child('state').set({ id: m[1], playing: false, time: 0, at: firebase.database.ServerValue.TIMESTAMP });
+  const m = $('link').value.match(/rutube\.ru\/(?:video|play\/embed)\/([0-9a-f]{32})/);
+  if (!m) return alert('Вставь ссылку на видео Rutube');
+  save(m[1], false, 0);
   $('link').value = '';
 };
 $('sync').onclick = () => apply(true);
@@ -111,5 +117,4 @@ room.child('chat').limitToLast(50).on('child_added', s => {
   $('chat').scrollTop = $('chat').scrollHeight;
 });
 </script>
-<script src="https://www.youtube.com/iframe_api"></script>
 </body></html>
