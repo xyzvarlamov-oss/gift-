@@ -6,18 +6,19 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://vk.com/js/api/videoplayer.js"></script>
 <style>
 body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#111;color:#fff;font:16px sans-serif}
 .video{aspect-ratio:16/9;width:100%;flex:none}
-#player{width:100%;height:100%;border:0}
+.video iframe{width:100%;height:100%;border:0}
 .row{display:flex;gap:6px;padding:6px}
 input{flex:1;min-width:0;font-size:16px;padding:10px;border:0;border-radius:8px}
 button{font-size:15px;padding:10px;border:0;border-radius:8px;background:#e5484d;color:#fff}
 #chat{flex:1;overflow-y:auto;padding:6px 10px}
 #chat div{margin-bottom:6px;word-break:break-word}
 </style></head><body>
-<div class="video"><iframe id="player" allow="autoplay; fullscreen; encrypted-media" allowfullscreen></iframe></div>
-<div class="row"><input id="link" placeholder="Ссылка на Rutube"><button id="load">Включить</button><button id="sync">Догнать</button></div>
+<div class="video" id="box"></div>
+<div class="row"><input id="link" placeholder="Ссылка VK или Rutube"><button id="load">Включить</button><button id="sync">Догнать</button></div>
 <div id="chat"></div>
 <div class="row"><input id="msg" placeholder="Сообщение"><button id="send">➤</button></div>
 <script>
@@ -30,13 +31,11 @@ const db = firebase.database();
 const room = db.ref('room');
 const $ = id => document.getElementById(id);
 
-let offset = 0, ready = false, started = false, remote = null, videoId = null;
+let offset = 0, ready = false, started = false, remote = null, videoId = null, frame = null, api = null;
 let cur = 0, curAt = Date.now(), playing = false, quietUntil = 0;
 db.ref('.info/serverTimeOffset').on('value', s => offset = s.val() || 0);
 const now = () => Date.now() + offset;
 const expected = () => remote.playing ? remote.time + Math.max(0, now() - remote.at) / 1000 : remote.time;
-
-const cmd = (type, data = {}) => $('player').contentWindow.postMessage(JSON.stringify({ type, data }), '*');
 const save = (id, isPlaying, time) => room.child('state').set({ id, playing: isPlaying, time, at: firebase.database.ServerValue.TIMESTAMP });
 
 // отправляем своё действие, только если оно отличается от общего состояния
@@ -46,10 +45,76 @@ function publish(isPlaying, time) {
   save(videoId, isPlaying, time);
 }
 
-function load(id) {
-  videoId = id; ready = false; started = false; playing = false;
-  cur = 0; curAt = Date.now();
-  $('player').src = 'https://rutube.ru/play/embed/' + id;
+function seek(t) { api.seek(t); cur = t; curAt = Date.now(); }
+
+function onReady() { ready = true; if (remote && remote.playing) apply(false); }
+
+function onTime(value) {
+  const t = Number(value);
+  const passed = playing ? (Date.now() - curAt) / 1000 : 0;
+  const jumped = started && Math.abs(t - cur - passed) > 3;
+  cur = t; curAt = Date.now();
+  if (jumped) publish(playing, t);
+}
+
+function onState(isPlaying) {
+  playing = isPlaying;
+  // при первом запуске сначала догоняем общее время
+  if (playing && !started) {
+    started = true;
+    if (remote && expected() > 3) {
+      const t = expected();
+      quietUntil = Date.now() + 2000;
+      seek(t);
+      if (!remote.playing) save(videoId, true, t);
+      return;
+    }
+  }
+  if (started) publish(playing, cur);
+}
+
+function rutube(type, data = {}) { frame.contentWindow.postMessage(JSON.stringify({ type, data }), '*'); }
+
+window.addEventListener('message', e => {
+  if (!frame || !videoId.startsWith('rt:') || e.source !== frame.contentWindow) return;
+  let m;
+  try { m = JSON.parse(e.data); } catch { return; }
+  if (m.type === 'player:ready') onReady();
+  if (m.type === 'player:currentTime') onTime(m.data.time);
+  if (m.type === 'player:changeState') {
+    if (m.data.state === 'playing') onState(true);
+    else if (m.data.state.startsWith('pause')) onState(false);
+  }
+});
+
+function load(key) {
+  videoId = key; ready = false; started = false; playing = false; cur = 0; curAt = Date.now();
+  frame = document.createElement('iframe');
+  frame.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture';
+  frame.allowFullscreen = true;
+  const [kind, id] = key.split(':');
+  if (kind === 'rt') {
+    frame.src = 'https://rutube.ru/play/embed/' + id;
+    $('box').replaceChildren(frame);
+    api = {
+      play: () => rutube('player:play'),
+      pause: () => rutube('player:pause'),
+      seek: t => rutube('player:setCurrentTime', { time: t })
+    };
+    return;
+  }
+  const [oid, vid, hash] = id.split('_');
+  frame.src = 'https://vk.com/video_ext.php?oid=' + oid + '&id=' + vid + (hash ? '&hash=' + hash : '') + '&hd=2&js_api=1';
+  $('box').replaceChildren(frame);
+  const mine = frame;
+  api = VK.VideoPlayer(frame);
+  const on = (name, fn) => api.on(name, s => { if (mine === frame) fn(s); });
+  on('inited', onReady);
+  on('started', () => onState(true));
+  on('resumed', () => onState(true));
+  on('paused', () => onState(false));
+  on('timeupdate', s => onTime(s.time));
+  on('error', () => alert('VK не дал открыть это видео, попробуй другое'));
 }
 
 // повторяем действие второго человека
@@ -59,45 +124,26 @@ function apply(force) {
   if (!ready || (!started && !remote.playing && !force)) return;
   quietUntil = Date.now() + 2000;
   const t = expected();
-  if (force || Math.abs(cur - t) > 2) { cmd('player:setCurrentTime', { time: t }); cur = t; curAt = Date.now(); }
-  cmd(remote.playing ? 'player:play' : 'player:pause');
+  if (force || Math.abs(cur - t) > 2) seek(t);
+  if (remote.playing) api.play(); else api.pause();
 }
 
-window.addEventListener('message', e => {
-  if (e.source !== $('player').contentWindow) return;
-  let m;
-  try { m = JSON.parse(e.data); } catch { return; }
-  if (m.type === 'player:ready') { ready = true; if (remote && remote.playing) apply(false); }
-  if (m.type === 'player:currentTime') {
-    const t = Number(m.data.time);
-    const passed = playing ? (Date.now() - curAt) / 1000 : 0;
-    const jumped = started && Math.abs(t - cur - passed) > 3;
-    cur = t; curAt = Date.now();
-    if (jumped) publish(playing, t);
-  }
-  if (m.type === 'player:changeState' && (m.data.state === 'playing' || m.data.state.startsWith('pause'))) {
-    playing = m.data.state === 'playing';
-    // при первом запуске сначала догоняем общее время
-    if (playing && !started) {
-      started = true;
-      if (remote && expected() > 3) {
-        const t = expected();
-        quietUntil = Date.now() + 2000;
-        cmd('player:setCurrentTime', { time: t }); cur = t; curAt = Date.now();
-        if (!remote.playing) save(videoId, true, t);
-        return;
-      }
-    }
-    if (started) publish(playing, cur);
-  }
-});
+room.child('state').on('value', s => { remote = s.val(); if (remote && /^(rt|vk):/.test(remote.id)) apply(false); });
 
-room.child('state').on('value', s => { remote = s.val(); if (remote && remote.id.length === 32) apply(false); });
+function parse(link) {
+  let m = link.match(/rutube\.ru\/(?:video|play\/embed)\/([0-9a-f]{32})/);
+  if (m) return 'rt:' + m[1];
+  if (!/vk\.com|vk\.ru|vkvideo\.ru/.test(link)) return null;
+  m = link.match(/oid=(-?\d+)&(?:amp;)?id=(\d+)(?:&(?:amp;)?hash=([0-9a-f]+))?/);
+  if (m) return 'vk:' + m[1] + '_' + m[2] + (m[3] ? '_' + m[3] : '');
+  m = link.match(/video(-?\d+)_(\d+)/);
+  return m ? 'vk:' + m[1] + '_' + m[2] : null;
+}
 
 $('load').onclick = () => {
-  const m = $('link').value.match(/rutube\.ru\/(?:video|play\/embed)\/([0-9a-f]{32})/);
-  if (!m) return alert('Вставь ссылку на видео Rutube');
-  save(m[1], false, 0);
+  const key = parse($('link').value);
+  if (!key) return alert('Вставь полную ссылку на видео VK или Rutube');
+  save(key, false, 0);
   $('link').value = '';
 };
 $('sync').onclick = () => apply(true);
