@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Кино вдвоём</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<style>
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#111;color:#fff;font:16px sans-serif}
+.video{aspect-ratio:16/9;width:100%;flex:none}
+#player{width:100%;height:100%}
+.row{display:flex;gap:6px;padding:6px}
+input{flex:1;min-width:0;font-size:16px;padding:10px;border:0;border-radius:8px}
+button{font-size:15px;padding:10px;border:0;border-radius:8px;background:#e5484d;color:#fff}
+#chat{flex:1;overflow-y:auto;padding:6px 10px}
+#chat div{margin-bottom:6px;word-break:break-word}
+</style></head><body>
+<div class="video"><div id="player"></div></div>
+<div class="row"><input id="link" placeholder="Ссылка на YouTube"><button id="load">Включить</button><button id="sync">Догнать</button></div>
+<div id="chat"></div>
+<div class="row"><input id="msg" placeholder="Сообщение"><button id="send">➤</button></div>
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const myName = tg?.initDataUnsafe?.user?.first_name || 'Гость';
+
+firebase.initializeApp({ databaseURL: 'https://kino-a5102-default-rtdb.europe-west1.firebasedatabase.app' });
+const db = firebase.database();
+const room = db.ref('room');
+const $ = id => document.getElementById(id);
+
+let offset = 0, player, ready = false, remote = null, videoId = null;
+let quietUntil = 0, lastTime = 0, lastCheck = Date.now();
+db.ref('.info/serverTimeOffset').on('value', s => offset = s.val() || 0);
+const now = () => Date.now() + offset;
+const expected = () => remote.playing ? remote.time + Math.max(0, now() - remote.at) / 1000 : remote.time;
+
+window.onYouTubeIframeAPIReady = () => {
+  player = new YT.Player('player', {
+    width: '100%', height: '100%',
+    playerVars: { playsinline: 1, rel: 0, origin: location.origin },
+    events: {
+      onReady: () => { ready = true; listen(); },
+      onStateChange: e => { if (e.data === 1 || e.data === 2) publish(e.data === 1); },
+      onError: () => alert('Это видео нельзя смотреть вне YouTube, найди другое')
+    }
+  });
+};
+
+// отправляем своё действие, только если оно отличается от общего состояния
+function publish(playing) {
+  if (!videoId || Date.now() < quietUntil) return;
+  const time = player.getCurrentTime();
+  if (remote && remote.id === videoId && remote.playing === playing && Math.abs(expected() - time) < 2) return;
+  room.child('state').set({ id: videoId, playing, time, at: firebase.database.ServerValue.TIMESTAMP });
+}
+
+// повторяем действие второго человека
+function apply(force) {
+  if (!ready || !remote) return;
+  quietUntil = Date.now() + 1500;
+  const t = expected();
+  lastTime = t; lastCheck = Date.now();
+  if (remote.id !== videoId) {
+    videoId = remote.id;
+    player.cueVideoById(videoId, t);
+    if (remote.playing) player.playVideo();
+    return;
+  }
+  const fresh = [-1, 5].includes(player.getPlayerState());
+  if (fresh && !remote.playing && !force) { player.cueVideoById(videoId, t); return; }
+  if (force || Math.abs(player.getCurrentTime() - t) > 1.5) player.seekTo(t, true);
+  if (remote.playing) player.playVideo(); else player.pauseVideo();
+}
+
+function listen() {
+  room.child('state').on('value', s => { remote = s.val(); apply(false); });
+}
+
+// ловим перемотку
+setInterval(() => {
+  if (!ready || !videoId) return;
+  const t = player.getCurrentTime(), s = player.getPlayerState();
+  const passed = s === 1 ? (Date.now() - lastCheck) / 1000 : 0;
+  if ((s === 1 || s === 2) && Math.abs(t - lastTime - passed) > 2.5) publish(s === 1);
+  lastTime = t; lastCheck = Date.now();
+}, 1000);
+
+$('load').onclick = () => {
+  const m = $('link').value.match(/(?:v=|youtu\.be\/|shorts\/|live\/|embed\/)([\w-]{11})/);
+  if (!m) return alert('Вставь ссылку на видео YouTube');
+  room.child('state').set({ id: m[1], playing: false, time: 0, at: firebase.database.ServerValue.TIMESTAMP });
+  $('link').value = '';
+};
+$('sync').onclick = () => apply(true);
+
+function send() {
+  const text = $('msg').value.trim();
+  if (!text) return;
+  room.child('chat').push({ name: myName, text });
+  $('msg').value = '';
+}
+$('send').onclick = send;
+$('msg').onkeydown = e => { if (e.key === 'Enter') send(); };
+room.child('chat').limitToLast(50).on('child_added', s => {
+  const d = document.createElement('div');
+  d.textContent = s.val().name + ': ' + s.val().text;
+  $('chat').appendChild(d);
+  $('chat').scrollTop = $('chat').scrollHeight;
+});
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body></html>
