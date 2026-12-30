@@ -44,21 +44,46 @@ input{background:#ffffff14;color:#fff;border-radius:14px;outline:none}
 .bar{width:200px;height:6px;border-radius:3px;background:#ffffff1f;overflow:hidden}
 .bar div{height:100%;background:linear-gradient(90deg,#ff4d6d,#a855f7);animation:fill 2s ease-out forwards}
 @keyframes fill{from{width:0}to{width:100%}}
+#profile>*,#history>*{flex:none}
+.card{background:#ffffff0f;border:1px solid #ffffff1a;border-radius:22px;padding:14px}
+.hero{text-align:center;background:linear-gradient(160deg,#ff4d6d55,#a855f733)}
+.hero h2{margin:8px 0 2px}
+#ava{width:96px;height:96px;margin:auto;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:56px;background:#0d0b14;box-shadow:0 0 0 3px #ff4d6d,0 0 30px #a855f7}
+.xp{height:8px;margin:10px 0 6px;border-radius:4px;background:#0006;overflow:hidden}
+#xp{height:100%;width:0;background:linear-gradient(90deg,#ff4d6d,#ffd166);transition:width 1s}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tiles div{background:#ffffff0f;border-radius:18px;padding:12px 4px;text-align:center;font-size:12px}
+.tiles b{display:block;font-size:24px;color:#ff8fa3}
+#emojis{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:10px 0}
+#emojis button{background:#ffffff14;font-size:22px;padding:8px 0}
+.card .row{padding:0}
+#last button{width:100%;margin-top:10px}
+#list button{padding:14px;border:1px solid #ffffff1a;border-radius:18px;line-height:1.5}
+#box{background:#000}
+#box:empty{display:flex;align-items:center;justify-content:center;text-align:center;background:linear-gradient(135deg,#2a1541,#12101c)}
+#box:empty::before{content:"🍿 Вставьте ссылку и нажмите «Включить»"}
+nav{align-items:center}
+nav #me{flex:none;width:44px;height:44px;padding:0;border-radius:50%;font-size:22px;background:#ffffff14 center/cover;box-shadow:0 0 0 2px #ffffff33}
+nav #me.on{box-shadow:0 0 0 3px #ff4d6d}
+nav #me.photo,#ava.photo{font-size:0}
+#ava.photo{background-size:cover;background-position:center}
 </style></head><body>
 <div id="splash"><i>📺</i><b>Телевизор</b><div class="bar"><div></div></div><small>Включаем для вас двоих… ❤️</small></div>
-<nav><button data-tab="watch">🎬 Кино</button><button data-tab="profile">👤 Профиль</button><button data-tab="history">🕘 История</button></nav>
+<nav><button data-tab="watch">🎬 Кино</button><button data-tab="history">🕘 История</button><button data-tab="profile" id="me" aria-label="Профиль">🙂</button></nav>
 <div id="online">Подключаемся…</div>
 <div class="page" id="watch">
 <div class="video" id="box"></div>
 <div class="row"><input id="link" placeholder="Ссылка VK или Rutube"><button id="load">Включить</button><button id="sync">Догнать</button></div>
 <div id="react"><button>❤️</button><button>😂</button><button>😮</button><button>😢</button><button>🔥</button></div>
-<small style="opacity:.5;padding:0 10px">версия 4 · двойное нажатие на сообщение ставит ❤️</small>
+<small style="opacity:.5;padding:0 10px">версия 6 · двойное нажатие на сообщение ставит ❤️</small>
 <div id="chat"></div>
 <div class="row"><input id="msg" placeholder="Сообщение"><button id="send">➤</button></div>
 </div>
-<div class="page" id="profile"><div id="ava">🙂</div><div class="row" id="emojis"></div>
-<div class="row"><input id="nick" placeholder="Твоё имя" maxlength="20"><button id="saveNick">Сохранить</button></div>
-<div id="stats"></div></div>
+<div class="page" id="profile">
+<div class="card hero"><div id="ava">🙂</div><h2 id="pname"></h2><div id="level"></div><div class="xp"><div id="xp"></div></div><small id="next"></small></div>
+<div class="tiles"><div><b id="sv">0</b>видео вместе</div><div><b id="sh">0м</b>у экрана</div><div><b id="sd">1</b>дн. с нами</div></div>
+<div class="card" id="last"></div>
+<div class="card"><small>Имя и значок в чате</small><div id="emojis"></div><div class="row"><input id="nick" placeholder="Твоё имя" maxlength="20"><button id="saveNick">OK</button></div></div></div>
 <div class="page" id="history"><div id="list">Пока пусто</div></div>
 <script>
 const tg = window.Telegram && Telegram.WebApp;
@@ -277,17 +302,37 @@ function remember(id, time) {
 }
 setInterval(() => { if (started && playing && cur > 5) remember(videoId, cur); }, 10000);
 const clock = t => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+const resume = i => { save(i.id, false, i.time); show('watch'); };
+const label = i => i.title || (i.id.startsWith('rt:') ? 'Rutube' : 'VK') + ' видео';
+function button(text, fn) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.onclick = fn;
+  return b;
+}
 db.ref('history').on('value', s => {
   const items = Object.values(s.val() || {}).sort((a, b) => b.at - a.at);
-  $('stats').textContent = 'Видео в истории: ' + items.length;
-  $('list').textContent = items.length ? '' : 'Пока пусто';
-  items.slice(0, 30).forEach(i => {
-    const b = document.createElement('button');
-    const site = i.id.startsWith('rt:') ? 'Rutube' : 'VK';
-    b.textContent = (i.title || site + ' видео') + ' · ' + new Date(i.at).toLocaleDateString('ru') + ' · с ' + clock(i.time);
-    b.onclick = () => { save(i.id, false, i.time); show('watch'); };
-    $('list').appendChild(b);
-  });
+  const n = items.length;
+  const total = items.reduce((sum, i) => sum + (i.time || 0), 0);
+  $('sv').textContent = n;
+  $('sh').textContent = total >= 3600 ? (total / 3600).toFixed(1) + 'ч' : Math.floor(total / 60) + 'м';
+  const [name, from, to] = n >= 15 ? ['🏆 Киногурманы', 15, 15] : n >= 5 ? ['🍿 Киноманы', 5, 15] : ['🌱 Новички', 0, 5];
+  $('level').textContent = name;
+  $('xp').style.width = (to > from ? (n - from) / (to - from) * 100 : 100) + '%';
+  $('next').textContent = to > from ? 'До нового уровня: ' + (to - n) + ' видео' : 'Максимальный уровень!';
+  $('last').textContent = n ? '▶️ ' + label(items[0]) + ' · ' + clock(items[0].time) : '🎞 Вы ещё ничего не смотрели';
+  if (n) $('last').appendChild(button('Продолжить вместе', () => resume(items[0])));
+  $('list').textContent = n ? '' : '🎞 Пока пусто';
+  items.slice(0, 30).forEach(i => $('list').appendChild(button('🎬 ' + label(i) + ' · ' + new Date(i.at).toLocaleDateString('ru') + ' · с ' + clock(i.time), () => resume(i))));
+});
+
+// имя на карточке и дни вместе
+me.on('value', s => {
+  const v = s.val() || {};
+  $('pname').textContent = myName;
+  if (!v.since) return me.update({ since: new Date().toLocaleDateString('ru') });
+  const [d, m, y] = v.since.split('.').map(Number);
+  $('sd').textContent = Math.max(1, Math.floor((Date.now() - new Date(y, m - 1, d)) / 864e5) + 1);
 });
 
 // заставка
@@ -310,5 +355,17 @@ db.ref('presence').on('value', s => {
   const others = Object.keys(s.val() || {}).filter(k => k !== uid).length;
   $('online').textContent = others ? '🟢 Партнёр в сети' : '⚪ Ждём партнёра…';
 });
+
+// аватарка из Telegram
+const photo = tg?.initDataUnsafe?.user?.photo_url;
+if (photo) {
+  const img = new Image();
+  img.onload = () => ['me', 'ava'].forEach(id => {
+    $(id).style.backgroundImage = 'url("' + photo + '")';
+    $(id).classList.add('photo');
+  });
+  img.src = photo;
+}
+me.on('value', () => { $('me').textContent = myEmoji; });
 </script>
 </body></html>
