@@ -177,12 +177,33 @@ function send() {
 }
 $('send').onclick = send;
 $('msg').onkeydown = e => { if (e.key === 'Enter') send(); };
-room.child('chat').orderByKey().startAt(firstKey).on('child_added', s => {
+const chatQuery = room.child('chat').orderByKey().startAt(firstKey);
+const bubbles = {};
+function drawLikes(snap) {
+  const count = Object.keys(snap.val().likes || {}).length;
+  const badge = bubbles[snap.key].querySelector('span');
+  badge.textContent = count ? '❤️ ' + count : '';
+}
+chatQuery.on('child_added', snap => {
   const d = document.createElement('div');
-  d.textContent = s.val().name + ': ' + s.val().text;
+  d.textContent = snap.val().name + ': ' + snap.val().text + ' ';
+  d.appendChild(document.createElement('span'));
+  d.style.cssText = 'touch-action:manipulation;user-select:none;-webkit-user-select:none';
+  let lastTap = 0;
+  // двойное нажатие ставит или убирает ❤️
+  d.onclick = () => {
+    if (Date.now() - lastTap > 350) { lastTap = Date.now(); return; }
+    lastTap = 0;
+    const id = String(tg?.initDataUnsafe?.user?.id || 'guest');
+    room.child('chat/' + snap.key + '/likes/' + id).transaction(v => v ? null : true);
+    tg?.HapticFeedback?.impactOccurred('light');
+  };
+  bubbles[snap.key] = d;
   $('chat').appendChild(d);
+  drawLikes(snap);
   $('chat').scrollTop = $('chat').scrollHeight;
 });
+chatQuery.on('child_changed', drawLikes);
 
 // вкладки
 function show(tab) {
