@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Кино вдвоём</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://vk.com/js/api/videoplayer.js"></script>
+<style>
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#111;color:#fff;font:16px sans-serif}
+.video{aspect-ratio:16/9;width:100%;flex:none}
+.video iframe{width:100%;height:100%;border:0}
+.row{display:flex;gap:6px;padding:6px}
+input{flex:1;min-width:0;font-size:16px;padding:10px;border:0;border-radius:8px}
+button{font-size:15px;padding:10px;border:0;border-radius:8px;background:#e5484d;color:#fff}
+#chat{flex:1;overflow-y:auto;padding:6px 10px}
+#chat div{margin-bottom:6px;word-break:break-word}
+nav,#react{display:flex;gap:4px;padding:4px 6px}
+nav button,#react button{flex:1;background:#2a2a2a}
+nav button.on{background:#e5484d}
+.page{display:none;flex:1;min-height:0;flex-direction:column;overflow-y:auto}
+.page.on{display:flex}
+#profile,#history{padding:12px;gap:10px}
+#ava{font-size:64px;text-align:center}
+#list button{display:block;width:100%;text-align:left;margin-bottom:8px;background:#2a2a2a}
+.fly{position:fixed;bottom:80px;font-size:48px;pointer-events:none;animation:fly 2.5s ease-out forwards}
+@keyframes fly{to{transform:translateY(-60vh);opacity:0}}
+</style></head><body>
+<nav><button data-tab="watch">🎬 Кино</button><button data-tab="profile">👤 Профиль</button><button data-tab="history">🕘 История</button></nav>
+<div class="page" id="watch">
+<div class="video" id="box"></div>
+<div class="row"><input id="link" placeholder="Ссылка VK или Rutube"><button id="load">Включить</button><button id="sync">Догнать</button></div>
+<div id="react"><button>❤️</button><button>😂</button><button>😮</button><button>😢</button><button>🔥</button></div>
+<div id="chat"></div>
+<div class="row"><input id="msg" placeholder="Сообщение"><button id="send">➤</button></div>
+</div>
+<div class="page" id="profile"><div id="ava">🙂</div><div class="row" id="emojis"></div>
+<div class="row"><input id="nick" placeholder="Твоё имя" maxlength="20"><button id="saveNick">Сохранить</button></div>
+<div id="stats"></div></div>
+<div class="page" id="history"><div id="list">Пока пусто</div></div>
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+let myName = tg?.initDataUnsafe?.user?.first_name || 'Гость';
+
+firebase.initializeApp({ databaseURL: 'https://kino-a5102-default-rtdb.europe-west1.firebasedatabase.app' });
+const db = firebase.database();
+const room = db.ref('room');
+const $ = id => document.getElementById(id);
+
+const firstKey = room.child('chat').push().key, firstReact = room.child('react').push().key;
+let myEmoji = '🙂', title = '', offset = 0, ready = false, started = false, remote = null, videoId = null, frame = null, api = null;
+let cur = 0, curAt = Date.now(), playing = false, quietUntil = 0;
+db.ref('.info/serverTimeOffset').on('value', s => offset = s.val() || 0);
+const now = () => Date.now() + offset;
+const expected = () => remote.playing ? remote.time + Math.max(0, now() - remote.at) / 1000 : remote.time;
+const save = (id, isPlaying, time) => room.child('state').set({ id, playing: isPlaying, time, at: firebase.database.ServerValue.TIMESTAMP });
+
+// отправляем своё действие, только если оно отличается от общего состояния
+function publish(isPlaying, time) {
+  if (!videoId || !remote || Date.now() < quietUntil) return;
+  if (remote.id === videoId && remote.playing === isPlaying && Math.abs(expected() - time) < 2.5) return;
+  save(videoId, isPlaying, time);
+}
+
+function seek(t) { api.seek(t); cur = t; curAt = Date.now(); }
+
+function onReady() { ready = true; if (remote && remote.playing) apply(false); }
+
+function onTime(value) {
+  const t = Number(value);
+  const passed = playing ? (Date.now() - curAt) / 1000 : 0;
+  const jumped = started && Math.abs(t - cur - passed) > 3;
+  cur = t; curAt = Date.now();
+  if (jumped) publish(playing, t);
+}
+
+function onState(isPlaying) {
+  playing = isPlaying;
+  // при первом запуске сначала догоняем общее время
+  if (playing && !started) {
+    started = true;
+    if (remote && expected() > 3) {
+      const t = expected();
+      quietUntil = Date.now() + 2000;
+      seek(t);
+      if (!remote.playing) save(videoId, true, t);
+      return;
+    }
+  }
+  if (started) publish(playing, cur);
+}
+
+function rutube(type, data = {}) { frame.contentWindow.postMessage(JSON.stringify({ type, data }), '*'); }
+
+window.addEventListener('message', e => {
+  if (!frame || !videoId.startsWith('rt:') || e.source !== frame.contentWindow) return;
+  let m;
+  try { m = JSON.parse(e.data); } catch { return; }
+  if (m.type === 'player:ready') onReady();
+  if (m.type === 'player:playOptionsLoaded') title = m.data.playOptions?.title || '';
+  if (m.type === 'player:currentTime') onTime(m.data.time);
+  if (m.type === 'player:changeState') {
+    if (m.data.state === 'playing') onState(true);
+    else if (m.data.state.startsWith('pause')) onState(false);
+  }
+});
+
+function load(key) {
+  videoId = key; title = ''; ready = false; started = false; playing = false; cur = 0; curAt = Date.now();
+  frame = document.createElement('iframe');
+  frame.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture';
+  frame.allowFullscreen = true;
+  const [kind, id] = key.split(':');
+  if (kind === 'rt') {
+    frame.src = 'https://rutube.ru/play/embed/' + id;
+    $('box').replaceChildren(frame);
+    api = {
+      play: () => rutube('player:play'),
+      pause: () => rutube('player:pause'),
+      seek: t => rutube('player:setCurrentTime', { time: t })
+    };
+    return;
+  }
+  const [oid, vid, hash] = id.split('_');
+  frame.src = 'https://vk.com/video_ext.php?oid=' + oid + '&id=' + vid + (hash ? '&hash=' + hash : '') + '&hd=2&js_api=1';
+  $('box').replaceChildren(frame);
+  const mine = frame;
+  api = VK.VideoPlayer(frame);
+  const on = (name, fn) => api.on(name, s => { if (mine === frame) fn(s); });
+  on('inited', onReady);
+  on('started', () => onState(true));
+  on('resumed', () => onState(true));
+  on('paused', () => onState(false));
+  on('timeupdate', s => onTime(s.time));
+  on('error', () => alert('VK не дал открыть это видео, попробуй другое'));
+}
+
+// повторяем действие второго человека
+function apply(force) {
+  if (!remote) return;
+  if (remote.id !== videoId) return load(remote.id);
+  if (!ready || (!started && !remote.playing && !force)) return;
+  quietUntil = Date.now() + 2000;
+  const t = expected();
+  if (force || Math.abs(cur - t) > 2) seek(t);
+  if (remote.playing) api.play(); else api.pause();
+}
+
+room.child('state').on('value', s => { remote = s.val(); if (remote && /^(rt|vk):/.test(remote.id)) apply(false); });
+
+function parse(link) {
+  let m = link.match(/rutube\.ru\/(?:video|play\/embed)\/([0-9a-f]{32})/);
+  if (m) return 'rt:' + m[1];
+  if (!/vk\.com|vk\.ru|vkvideo\.ru/.test(link)) return null;
+  m = link.match(/oid=(-?\d+)&(?:amp;)?id=(\d+)(?:&(?:amp;)?hash=([0-9a-f]+))?/);
+  if (m) return 'vk:' + m[1] + '_' + m[2] + (m[3] ? '_' + m[3] : '');
+  m = link.match(/video(-?\d+)_(\d+)/);
+  return m ? 'vk:' + m[1] + '_' + m[2] : null;
+}
+
+$('load').onclick = () => {
+  const key = parse($('link').value);
+  if (!key) return alert('Вставь полную ссылку на видео VK или Rutube');
+  save(key, false, 0);
+  remember(key, 0);
+  $('link').value = '';
+};
+$('sync').onclick = () => apply(true);
+
+function send() {
+  const text = $('msg').value.trim();
+  if (!text) return;
+  room.child('chat').push({ name: myEmoji + ' ' + myName, text });
+  $('msg').value = '';
+}
+$('send').onclick = send;
+$('msg').onkeydown = e => { if (e.key === 'Enter') send(); };
+room.child('chat').orderByKey().startAt(firstKey).on('child_added', s => {
+  const d = document.createElement('div');
+  d.textContent = s.val().name + ': ' + s.val().text;
+  $('chat').appendChild(d);
+  $('chat').scrollTop = $('chat').scrollHeight;
+});
+
+// вкладки
+function show(tab) {
+  document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === tab));
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.tab));
+show(new URLSearchParams(location.search).get('tab') || 'watch');
+
+// реакции
+document.querySelectorAll('#react button').forEach(b => b.onclick = () => room.child('react').push(b.textContent));
+room.child('react').orderByKey().startAt(firstReact).on('child_added', s => {
+  const d = document.createElement('div');
+  d.className = 'fly';
+  d.textContent = s.val();
+  d.style.left = 10 + Math.random() * 70 + '%';
+  document.body.appendChild(d);
+  setTimeout(() => d.remove(), 2600);
+});
+
+// профиль
+const uid = String(tg?.initDataUnsafe?.user?.id || 'guest');
+const me = db.ref('users/' + uid);
+me.on('value', s => {
+  const v = s.val() || {};
+  myName = v.name || myName;
+  myEmoji = v.emoji || myEmoji;
+  $('ava').textContent = myEmoji;
+  $('nick').value = myName;
+});
+['🙂','😎','🥰','🐻','🐱','🦊'].forEach(e => {
+  const b = document.createElement('button');
+  b.textContent = e;
+  b.onclick = () => me.update({ emoji: e });
+  $('emojis').appendChild(b);
+});
+$('saveNick').onclick = () => { const n = $('nick').value.trim(); if (n) me.update({ name: n }); };
+
+// история
+function remember(id, time) {
+  const data = { id, time, at: firebase.database.ServerValue.TIMESTAMP };
+  if (title) data.title = title;
+  db.ref('history/' + id).update(data);
+}
+setInterval(() => { if (started && playing && cur > 5) remember(videoId, cur); }, 10000);
+const clock = t => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+db.ref('history').on('value', s => {
+  const items = Object.values(s.val() || {}).sort((a, b) => b.at - a.at);
+  $('stats').textContent = 'Видео в истории: ' + items.length;
+  $('list').textContent = items.length ? '' : 'Пока пусто';
+  items.slice(0, 30).forEach(i => {
+    const b = document.createElement('button');
+    const site = i.id.startsWith('rt:') ? 'Rutube' : 'VK';
+    b.textContent = (i.title || site + ' видео') + ' · ' + new Date(i.at).toLocaleDateString('ru') + ' · с ' + clock(i.time);
+    b.onclick = () => { save(i.id, false, i.time); show('watch'); };
+    $('list').appendChild(b);
+  });
+});
+</script>
+</body></html>
