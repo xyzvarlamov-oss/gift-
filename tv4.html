@@ -76,6 +76,16 @@ nav #me.photo,#ava.photo{font-size:0}
 .gate[hidden]{display:none}
 #providers{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%}
 #providers button{padding:18px 6px}
+#providers button{display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px 6px;background:#ffffff12;border:1px solid #ffffff1f}
+#providers img,#providers i{width:76px;height:76px;border-radius:18px;font-style:normal;font-size:60px;box-shadow:0 6px 18px #0008}
+.gate{overflow-y:auto;justify-content:safe center}
+#tag{display:block;opacity:.6;margin-bottom:6px}
+#pair{display:flex;align-items:center;gap:12px}
+#pair img{width:48px;height:48px;border-radius:50%}
+#badges{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+#badges div{padding:10px 4px;border-radius:16px;text-align:center;font-size:11px;background:#ffffff0a;filter:grayscale(1);opacity:.4}
+#badges div.on{filter:none;opacity:1;background:linear-gradient(160deg,#ff4d6d44,#a855f744)}
+#badges b{display:block;font-size:30px}
 </style></head><body>
 <div id="splash"><i>📺</i><b>Телевизор</b><div class="bar"><div></div></div><small>Включаем для вас двоих… ❤️</small></div>
 <div id="rec"><video id="preview" muted playsinline autoplay></video><b id="timer"></b><div class="row"><button id="cancel">✖ Отмена</button><button id="done">➤ Отправить</button></div></div>
@@ -87,14 +97,16 @@ nav #me.photo,#ava.photo{font-size:0}
 <div class="video" id="box"></div>
 <div class="row"><input id="link" placeholder="Ссылка VK или Rutube"><button id="load">Включить</button><button id="sync">Догнать</button></div>
 <div id="react"><button>❤️</button><button>😂</button><button>😮</button><button>😢</button><button>🔥</button></div>
-<small style="opacity:.5;padding:0 10px">версия 8 · двойное нажатие на сообщение ставит ❤️</small>
+<small style="opacity:.5;padding:0 10px">версия 10 · двойное нажатие на сообщение ставит ❤️</small>
 <div id="chat"></div>
 <div class="row"><input id="msg" placeholder="Сообщение"><button id="voice" aria-label="Голосовое">🎤</button><button id="circle" aria-label="Кружок">⭕</button><button id="send">➤</button></div>
 </div>
 <div class="page" id="profile">
-<div class="card hero"><div id="ava">🙂</div><h2 id="pname"></h2><div id="level"></div><div class="xp"><div id="xp"></div></div><small id="next"></small></div>
+<div class="card hero"><div id="ava">🙂</div><h2 id="pname"></h2><small id="tag"></small><div id="level"></div><div class="xp"><div id="xp"></div></div><small id="next"></small></div>
 <div class="tiles"><div><b id="sv">0</b>видео вместе</div><div><b id="sh">0м</b>у экрана</div><div><b id="sd">1</b>дн. с нами</div></div>
+<div class="card" id="pair">💞 Партнёр ещё не заходил</div>
 <div class="card" id="last"></div>
+<div class="card"><small id="got">Достижения</small><div id="badges"></div></div>
 <div class="card"><small>Имя и значок в чате</small><div id="emojis"></div><div class="row"><input id="nick" placeholder="Твоё имя" maxlength="20"><button id="saveNick">OK</button></div></div></div>
 <div class="page" id="history"><div id="list">Пока пусто</div></div>
 <script>
@@ -491,11 +503,35 @@ $('done').onclick = () => { if (recorder?.state === 'recording') recorder.stop()
 $('cancel').onclick = () => { if (recorder?.state === 'recording') { recorder.cancelled = true; recorder.stop(); } };
 
 // выбор проигрывателя
-['▶️ YouTube', '🔵 VK Видео', '🟣 Rutube', '🌐 Chrome', '🟠 OK.ru', '🎞 Vimeo', '📺 Dailymotion', '🎮 Twitch', '📁 Файл MP4'].forEach(name => {
-  $('providers').appendChild(button(name, () => {
-    $('link').placeholder = 'Ссылка: ' + name.slice(name.indexOf(' ') + 1);
-    $('pick').hidden = true;
-  }));
+// настоящие иконки приложений из App Store; если не нашлась, остаётся значок сайта
+function appIcon(img, name) {
+  const [term, word] = { 'YouTube': ['youtube', 'youtube'], 'VK Видео': ['VK Видео', 'vk видео'], 'Rutube': ['rutube', 'rutube'],
+    'Chrome': ['google chrome', 'chrome'], 'OK.ru': ['одноклассники', 'одноклассники'], 'Vimeo': ['vimeo', 'vimeo'],
+    'Dailymotion': ['dailymotion', 'dailymotion'], 'Twitch': ['twitch', 'twitch'] }[name];
+  const find = country => {
+    const fn = 'icon_' + country + Math.random().toString(36).slice(2);
+    const tag = document.createElement('script');
+    window[fn] = data => {
+      const app = data.results.find(r => r.trackName.toLowerCase().startsWith(word) || r.trackName.toLowerCase().startsWith('google ' + word));
+      if (app) img.src = app.artworkUrl512;
+      else if (country === 'ru') find('us');
+      tag.remove();
+      delete window[fn];
+    };
+    tag.src = 'https://itunes.apple.com/search?entity=software&limit=10&country=' + country + '&term=' + encodeURIComponent(term) + '&callback=' + fn;
+    document.body.appendChild(tag);
+  };
+  find('ru');
+}
+
+[['YouTube', 'youtube.com'], ['VK Видео', 'vkvideo.ru'], ['Rutube', 'rutube.ru'], ['Chrome', 'chrome.google.com'], ['OK.ru', 'ok.ru'], ['Vimeo', 'vimeo.com'], ['Dailymotion', 'dailymotion.com'], ['Twitch', 'twitch.tv'], ['Файл MP4', '']].forEach(([name, domain]) => {
+  const b = button('', () => { $('link').placeholder = 'Ссылка: ' + name; $('pick').hidden = true; });
+  const icon = document.createElement(domain ? 'img' : 'i');
+  if (domain) icon.src = 'https://www.google.com/s2/favicons?sz=128&domain=' + domain;
+  else icon.textContent = '📁';
+  b.append(icon, name);
+  if (domain) appIcon(icon, name);
+  $('providers').appendChild(b);
 });
 
 // в комнате только двое
@@ -508,5 +544,34 @@ else room.child('members').transaction(m => {
 }, (err, ok) => {
   if (!ok) { $('why').textContent = 'В этой комнате уже двое.'; $('gate').hidden = false; }
 }, false);
+
+// партнёр и достижения
+const user = tg?.initDataUnsafe?.user;
+$('tag').textContent = user?.username ? '@' + user.username : '';
+if (roomId) room.child('names/' + uid).set({ name: user?.first_name || 'Гость', photo: user?.photo_url || '' });
+room.child('names').on('value', s => {
+  const other = Object.entries(s.val() || {}).find(([id]) => id !== uid);
+  if (!other) return;
+  const img = document.createElement('img');
+  img.src = other[1].photo;
+  $('pair').replaceChildren(...(other[1].photo ? [img] : []), '💞 Вы смотрите с: ' + other[1].name);
+});
+db.ref('history/' + uid).on('value', s => {
+  const items = Object.values(s.val() || {});
+  const total = items.reduce((sum, i) => sum + (i.time || 0), 0);
+  const sites = new Set(items.map(i => i.id.split(':')[0])).size;
+  const night = items.some(i => new Date(i.at).getHours() < 5);
+  const list = [['🎬', 'Первый сеанс', items.length >= 1], ['🍿', '5 видео', items.length >= 5], ['🏆', '15 видео', items.length >= 15],
+    ['⏱', 'Час у экрана', total >= 3600], ['🌙', 'Ночной сеанс', night], ['🧭', '3 сервиса', sites >= 3]];
+  $('got').textContent = 'Достижения: ' + list.filter(a => a[2]).length + ' из ' + list.length;
+  $('badges').replaceChildren(...list.map(([icon, name, done]) => {
+    const d = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = icon;
+    d.append(b, name);
+    if (done) d.className = 'on';
+    return d;
+  }));
+});
 </script>
 </body></html>
